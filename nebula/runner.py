@@ -4,6 +4,8 @@ Keys follow docs/DEVIATIONS.md: arrows steer (faster with Shift held), Space fir
 the down and up arrows move (swipe right and left) and Enter activates (double tap). A scene with a
 handle_key method gets Escape, Left and Right first (menu screens and the campaign selector use them).
 """
+import logging
+import sys
 import time
 
 import pygame
@@ -12,8 +14,29 @@ from .controller.pads import Pads, read_events
 from .render.renderer import Renderer
 from .render.textures import TextureStore
 
+log = logging.getLogger(__name__)
+
 FRAME = 1 / 60
 POINTS = (320, 568)    # the original's screen in points (iPhone 5)
+
+
+def bring_to_front():
+    """macOS: makes the game a regular app (Dock icon, app switcher) and brings its window to the front.
+
+    Started from a terminal, Python stays a background process whose window opens behind the terminal, so
+    VoiceOver never lands on it. Elsewhere this does nothing."""
+    if sys.platform != 'darwin':
+        return
+    try:
+        from AppKit import NSApplication, NSApplicationActivationPolicyRegular, NSRunningApplication
+        app = NSApplication.sharedApplication()
+        app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
+        app.activateIgnoringOtherApps_(True)
+        NSRunningApplication.currentApplication().activateWithOptions_(1 << 1)   # all windows
+        for window in app.windows():
+            window.makeKeyAndOrderFront_(None)
+    except Exception:
+        log.warning('The window could not be brought to the front', exc_info=True)
 
 
 class GameWindow:
@@ -26,6 +49,7 @@ class GameWindow:
         pygame.init()
         self.screen = pygame.display.set_mode((round(POINTS[0] * scale), round(POINTS[1] * scale)))
         pygame.display.set_caption(title)
+        bring_to_front()
         self.renderer = Renderer(TextureStore(), scale)
         self.scale = scale
         # game controllers (a port addition): buttons become keys, a motion pad steers, and it vibrates
@@ -141,6 +165,9 @@ class GameWindow:
         if self.scene is not None and hasattr(self.scene, 'stop_audio'):
             self.scene.stop_audio()
         self.pads.close()
+        close = getattr(self.services.screen_reader, 'close', None)
+        if close is not None:
+            close()
         self.services.audio.close()
         pygame.quit()
 

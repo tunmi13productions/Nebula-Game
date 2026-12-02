@@ -22,9 +22,16 @@ on (speak_then with prompt=True), it adds "Press Enter or Space to continue" and
 (continue_).
 """
 
+import logging
+import queue
 import re
+import sys
+import threading
+import time
 
 from ..audio.volumes import VOLUMES
+
+log = logging.getLogger(__name__)
 
 POLL = 0.3
 IGNORED_POLLS = 2
@@ -345,7 +352,14 @@ class GameVoice(Speaker):
 
 
 class ScreenReader:
-    """Accessibility-label output through the user's screen reader (Prism's best backend, NVDA here)."""
+    """Accessibility-label output through the user's screen reader, with Prism.
+
+    Windows and Linux use Prism's best backend (NVDA, JAWS and so on), called directly. macOS uses MacScreenReader."""
+
+    def __new__(cls, *args, **kwargs):
+        if cls is ScreenReader and sys.platform == 'darwin':
+            return MacScreenReader()
+        return super().__new__(cls)
 
     def __init__(self):
         import prism
@@ -357,6 +371,100 @@ class ScreenReader:
 
     def stop(self):
         self.backend.stop()
+
+
+VO_RECHECK = 1.0   # seconds between looks for VoiceOver while AVSpeech stands in for it
+
+
+class MacScreenReader:
+    """macOS: VoiceOver through Prism when it is running, and AVSpeech through Prism when it isn't.
+
+    Prism drives VoiceOver with AppleScript (tell application "VoiceOver" to output), a call that waits for
+    VoiceOver to answer. VoiceOver meanwhile asks the game's window about itself, and a window whose thread is
+    waiting can't answer, so VoiceOver called the game "not responding". Every Prism call is made on a
+    worker thread here, so the game's thread never waits. The worker switches to VoiceOver when it starts and
+    back to AVSpeech when it stops.
+
+    Prism can reach VoiceOver only with "Allow VoiceOver to be controlled with AppleScript" on, in VoiceOver
+    Utility's General settings; without it AVSpeech speaks the labels."""
+
+    def __init__(self, start=True):
+        self._queue = queue.Queue()
+        self._context = None
+        self.backend = None
+        self.using_voiceover = False
+        self._checked = -VO_RECHECK
+        self._thread = None
+        if start:
+            self._thread = threading.Thread(target=self._work, name='screen reader', daemon=True)
+            self._thread.start()
+
+    def say(self, text, interrupt=True):
+        if interrupt:
+            self._drop_pending()
+        self._queue.put(('say', text, interrupt))
+
+    def stop(self):
+        self._drop_pending()
+        self._queue.put(('stop', None, False))
+
+    def close(self):
+        self._queue.put(None)
+
+    def _drop_pending(self):
+        try:
+            while True:
+                self._queue.get_nowait()
+        except queue.Empty:
+            pass
+
+    # the worker thread
+
+    def _work(self):
+        # the output is chosen at the first line, not here: Prism finds VoiceOver only once the game has a window
+        while True:
+            job = self._queue.get()
+            if job is None:
+                return
+            try:
+                self._run(*job)
+            except Exception:
+                log.warning('The screen reader could not speak', exc_info=True)
+
+    def _run(self, action, text, interrupt):
+        if not self.using_voiceover and time.monotonic() - self._checked > VO_RECHECK:
+            self._choose()
+        if self.backend is None:
+            return
+        try:
+            if action == 'stop':
+                self.backend.stop()
+            else:
+                self.backend.speak(text, interrupt)
+        except Exception:
+            if not self.using_voiceover:
+                raise
+            self._choose()       # VoiceOver was turned off: say it with AVSpeech
+            if action == 'say' and self.backend is not None:
+                self.backend.speak(text, interrupt)
+
+    def _choose(self):
+        """Picks VoiceOver if Prism can reach it, else AVSpeech."""
+        import prism
+        if self._context is None:
+            self._context = prism.Context()
+        self._checked = time.monotonic()
+        for name, voiceover in (('VOICE_OVER', True), ('AV_SPEECH', False)):
+            if not voiceover and self.backend is not None and not self.using_voiceover:
+                return          # already on AVSpeech
+            try:
+                backend = self._context.create(getattr(prism.BackendId, name))
+            except Exception:
+                continue
+            if voiceover != self.using_voiceover or self.backend is None:
+                log.info('Screen reader output: %s', 'VoiceOver' if voiceover else 'AVSpeech')
+            self.backend, self.using_voiceover = backend, voiceover
+            return
 
 
 class NullScreenReader:

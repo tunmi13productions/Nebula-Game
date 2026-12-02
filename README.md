@@ -40,7 +40,16 @@ The player's guide, shipped with every build, is [readme.txt](readme.txt).
 
 ## Running from source
 
-Requires Python 3.12 on Windows.
+With [uv](https://docs.astral.sh/uv/), on Windows, macOS or Linux:
+
+```
+uv run python -m nebula
+uv run pytest -q
+```
+
+On macOS the interface labels go to VoiceOver when it is running (with "Allow VoiceOver to be controlled with AppleScript" on in VoiceOver Utility), and to AVSpeech otherwise.
+
+Or with pip and Python 3.12:
 
 ```
 python -m venv env

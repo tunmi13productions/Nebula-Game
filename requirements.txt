@@ -4,3 +4,4 @@ pygame==2.6.1
 soundfile==0.14.0
 numpy==2.5.3
 pytest==9.2.0
+pyobjc-framework-Cocoa>=10.1; sys_platform == "darwin"

@@ -1,0 +1,32 @@
+[project]
+name = "nebula"
+version = "1.2.1"
+description = "Nebula Game, an iOS audio space shooter by Gray Company, ported to the desktop in Python"
+readme = "README.md"
+authors = [
+    { name = "tunmi13productions", email = "robjoy88@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "cyal==0.4.5",
+    "numpy==2.5.3",
+    "prismatoid==0.18.3",
+    "pygame==2.6.1",
+    "soundfile==0.14.0",
+    "pyobjc-framework-Cocoa>=10.1; sys_platform == 'darwin'",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[project.scripts]
+nebula = "nebula.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nebula"]

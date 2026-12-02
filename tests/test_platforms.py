@@ -112,3 +112,82 @@ def test_the_built_in_voice_ignores_the_prompt_flag():
     scene, services, keys = make()
     services.voice.speak_then('Line.', 0.55, 0.0, 0.0, lambda: None, prompt=True)
     assert not services.voice.awaiting_continue
+
+
+class FakeBackend:
+    def __init__(self, name, log):
+        self.name, self.log = name, log
+
+    def speak(self, text, interrupt):
+        self.log.append((self.name, text, interrupt))
+
+    def stop(self):
+        self.log.append((self.name, 'stop', None))
+
+
+def fake_prism(monkeypatch, available):
+    """A stand-in for Prism whose VoiceOver backend exists only while available['VOICE_OVER'] is true."""
+    import types
+    spoken = []
+
+    class Context:
+        def create(self, backend_id):
+            if not available.get(backend_id):
+                raise RuntimeError('Backend not available')
+            return FakeBackend(backend_id, spoken)
+
+        def acquire_best(self):
+            return FakeBackend('BEST', spoken)
+
+    module = types.SimpleNamespace(Context=Context,
+                                   BackendId=types.SimpleNamespace(VOICE_OVER='VOICE_OVER', AV_SPEECH='AV_SPEECH'))
+    monkeypatch.setitem(__import__('sys').modules, 'prism', module)
+    return spoken
+
+
+def drain(reader):
+    while not reader._queue.empty():
+        reader._run(*reader._queue.get())
+
+
+def test_mac_screen_reader_uses_voiceover_and_falls_back_to_avspeech(monkeypatch):
+    from nebula.speech import speech
+    available = {'VOICE_OVER': False, 'AV_SPEECH': True}
+    spoken = fake_prism(monkeypatch, available)
+    reader = speech.MacScreenReader(start=False)
+    reader.say('one')
+    drain(reader)
+    assert spoken[-1] == ('AV_SPEECH', 'one', True)
+    available['VOICE_OVER'] = True                   # VoiceOver starts
+    monkeypatch.setattr(speech.time, 'monotonic', lambda: 1e9)
+    reader.say('two')
+    drain(reader)
+    assert spoken[-1] == ('VOICE_OVER', 'two', True) and reader.using_voiceover
+    available['VOICE_OVER'] = False                  # VoiceOver stops: its next line fails, AVSpeech says it
+    reader.backend.speak = lambda *a: (_ for _ in ()).throw(RuntimeError('gone'))
+    reader.say('three', interrupt=False)
+    drain(reader)
+    assert spoken[-1] == ('AV_SPEECH', 'three', False) and not reader.using_voiceover
+
+
+def test_interrupting_line_drops_lines_not_yet_spoken(monkeypatch):
+    from nebula.speech import speech
+    spoken = fake_prism(monkeypatch, {'AV_SPEECH': True})
+    reader = speech.MacScreenReader(start=False)
+    reader.say('a', interrupt=False)
+    reader.say('b', interrupt=False)
+    reader.say('c')
+    drain(reader)
+    assert [t for _, t, _ in spoken] == ['c']
+
+
+def test_screen_reader_by_platform(monkeypatch):
+    from nebula.speech import speech
+    fake_prism(monkeypatch, {'AV_SPEECH': True})
+    monkeypatch.setattr(speech.sys, 'platform', 'win32')
+    windows = speech.ScreenReader()
+    assert type(windows) is speech.ScreenReader and windows.backend.name == 'BEST'
+    monkeypatch.setattr(speech.sys, 'platform', 'darwin')
+    mac = speech.ScreenReader()
+    assert isinstance(mac, speech.MacScreenReader)
+    mac.close()
